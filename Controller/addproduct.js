@@ -1545,13 +1545,29 @@ export const getReviewSummary = async (req, res) => {
 
 export const getDesktopProducts = async (req, res) => {
   try {
-    const cacheKey = `desktop:${JSON.stringify(req.query)}`;
+    // =========================================
+    // 1. QUERY PARAMETERS
+    // =========================================
 
-    const cached = await getCachedResponse(res, cacheKey);
+    const mainCategorySlug = String(
+      req.query.mainCategory || ""
+    ).trim().toLowerCase();
 
-    if (cached.hit) {
-      return res.status(200).json(cached.data);
-    }
+    const categorySlug = String(
+      req.query.category || ""
+    ).trim().toLowerCase();
+
+    const childCategorySlug = String(
+      req.query.childCategory || ""
+    ).trim().toLowerCase();
+
+    const subChildCategorySlug = String(
+      req.query.subChildCategory || ""
+    ).trim().toLowerCase();
+
+    const offer = ["true", "1", "yes"].includes(
+      String(req.query.offer || "").trim().toLowerCase()
+    );
 
     const page = Math.max(
       1,
@@ -1565,29 +1581,46 @@ export const getDesktopProducts = async (req, res) => {
 
     const skip = (page - 1) * limit;
 
-    const categorySlug = String(
-      req.query.category || "desktop-offer"
-    )
-      .trim()
-      .toLowerCase();
+    // =========================================
+    // 2. REDIS CACHE
+    // =========================================
 
-    const mainCategorySlug = String(
-      req.query.mainCategory || ""
-    )
-      .trim()
-      .toLowerCase();
+    const cacheKey = `desktop-products:${JSON.stringify({
+      mainCategorySlug,
+      categorySlug,
+      childCategorySlug,
+      subChildCategorySlug,
+      offer,
+      page,
+      limit,
+    })}`;
+
+    const cached = await getCachedResponse(res, cacheKey);
+
+    if (cached.hit) {
+      return res.status(200).json(cached.data);
+    }
+
+    // =========================================
+    // 3. PRODUCT FILTER
+    // =========================================
 
     const filter = {};
 
-    // =====================================
-    // MAIN CATEGORY FILTER
-    // =====================================
+    let mainCategory = null;
+    let subCategory = null;
+    let childCategory = null;
+    let subChildCategory = null;
+
+    // =========================================
+    // 4. MAIN CATEGORY FILTER
+    // =========================================
 
     if (mainCategorySlug) {
-      const mainCategory = await Category.findOne({
+      mainCategory = await MainCategory.findOne({
         slug: mainCategorySlug,
       })
-        .select("_id")
+        .select("_id name slug")
         .lean();
 
       if (!mainCategory) {
@@ -1606,18 +1639,27 @@ export const getDesktopProducts = async (req, res) => {
       filter.category = mainCategory._id;
     }
 
-    // =====================================
-    // SUB CATEGORY FILTER
-    // =====================================
+    // =========================================
+    // 5. SUB CATEGORY FILTER
+    // =========================================
 
     if (categorySlug && categorySlug !== "all") {
-      const category = await Category.findOne({
+      const subCategoryFilter = {
         slug: categorySlug,
-      })
-        .select("_id")
+      };
+
+      // Main category থাকলে তার অধীনেই SubCategory খুঁজবে
+      if (mainCategory) {
+        subCategoryFilter.mainCategory = mainCategory._id;
+      }
+
+      subCategory = await SubCategory.findOne(
+        subCategoryFilter
+      )
+        .select("_id name slug mainCategory")
         .lean();
 
-      if (!category) {
+      if (!subCategory) {
         return sendCachedResponse(res, cacheKey, {
           success: true,
           count: 0,
@@ -1626,26 +1668,126 @@ export const getDesktopProducts = async (req, res) => {
           limit,
           totalPages: 0,
           products: [],
-          message: `Category not found: ${categorySlug}`,
+          message: `Sub category not found: ${categorySlug}`,
         });
       }
 
-      // Main category না থাকলে category field-এ সরাসরি filter
-      if (!mainCategorySlug) {
-        filter.category = category._id;
-      } else {
-        // Main category-র অধীনে subcategory
-        filter.subCategory = category._id;
+      filter.subCategory = subCategory._id;
+
+      // Main category দেওয়া না থাকলে SubCategory থেকে MainCategory নেবে
+      if (!mainCategory) {
+        filter.category = subCategory.mainCategory;
       }
     }
 
-    // =====================================
-    // OFFER FILTER
-    // =====================================
+    // =========================================
+    // 6. CHILD CATEGORY FILTER
+    // =========================================
 
-    const offer = String(req.query.offer || "").toLowerCase();
+    if (childCategorySlug && childCategorySlug !== "all") {
+      const childFilter = {
+        slug: childCategorySlug,
+      };
 
-    if (["true", "1", "yes"].includes(offer)) {
+      if (mainCategory) {
+        childFilter.mainCategory = mainCategory._id;
+      }
+
+      if (subCategory) {
+        childFilter.subCategory = subCategory._id;
+      }
+
+      childCategory = await ChildCategory.findOne(childFilter)
+        .select("_id name slug mainCategory subCategory")
+        .lean();
+
+      if (!childCategory) {
+        return sendCachedResponse(res, cacheKey, {
+          success: true,
+          count: 0,
+          total: 0,
+          page,
+          limit,
+          totalPages: 0,
+          products: [],
+          message: `Child category not found: ${childCategorySlug}`,
+        });
+      }
+
+      filter.childCategory = childCategory._id;
+
+      if (!mainCategory) {
+        filter.category = childCategory.mainCategory;
+      }
+
+      if (!subCategory) {
+        filter.subCategory = childCategory.subCategory;
+      }
+    }
+
+    // =========================================
+    // 7. SUB CHILD CATEGORY FILTER
+    // =========================================
+
+    if (
+      subChildCategorySlug &&
+      subChildCategorySlug !== "all"
+    ) {
+      const subChildFilter = {
+        slug: subChildCategorySlug,
+      };
+
+      if (mainCategory) {
+        subChildFilter.mainCategory = mainCategory._id;
+      }
+
+      if (subCategory) {
+        subChildFilter.subCategory = subCategory._id;
+      }
+
+      if (childCategory) {
+        subChildFilter.childCategory = childCategory._id;
+      }
+
+      subChildCategory = await SubChildCategory.findOne(
+        subChildFilter
+      )
+        .select("_id name slug mainCategory subCategory childCategory")
+        .lean();
+
+      if (!subChildCategory) {
+        return sendCachedResponse(res, cacheKey, {
+          success: true,
+          count: 0,
+          total: 0,
+          page,
+          limit,
+          totalPages: 0,
+          products: [],
+          message: `Sub child category not found: ${subChildCategorySlug}`,
+        });
+      }
+
+      filter.subChildCategory = subChildCategory._id;
+
+      if (!mainCategory) {
+        filter.category = subChildCategory.mainCategory;
+      }
+
+      if (!subCategory) {
+        filter.subCategory = subChildCategory.subCategory;
+      }
+
+      if (!childCategory) {
+        filter.childCategory = subChildCategory.childCategory;
+      }
+    }
+
+    // =========================================
+    // 8. OFFER FILTER
+    // =========================================
+
+    if (offer) {
       filter.$expr = {
         $and: [
           { $gt: ["$price", 0] },
@@ -1655,9 +1797,9 @@ export const getDesktopProducts = async (req, res) => {
       };
     }
 
-    // =====================================
-    // FETCH PRODUCTS
-    // =====================================
+    // =========================================
+    // 9. FETCH PRODUCTS + TOTAL COUNT
+    // =========================================
 
     const [products, total] = await Promise.all([
       Product.find(filter)
@@ -1675,6 +1817,10 @@ export const getDesktopProducts = async (req, res) => {
       Product.countDocuments(filter),
     ]);
 
+    // =========================================
+    // 10. RESPONSE
+    // =========================================
+
     const response = {
       success: true,
       count: products.length,
@@ -1686,12 +1832,17 @@ export const getDesktopProducts = async (req, res) => {
     };
 
     return sendCachedResponse(res, cacheKey, response);
+
   } catch (error) {
     console.error("GET DESKTOP PRODUCTS ERROR:", error);
 
     return res.status(500).json({
       success: false,
       message: "Failed to fetch desktop products",
+      error:
+        process.env.NODE_ENV === "development"
+          ? error.message
+          : undefined,
     });
   }
 };

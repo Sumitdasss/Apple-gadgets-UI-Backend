@@ -1,44 +1,36 @@
-
 import { createClient } from "redis";
 
-const globalForRedis = globalThis;
+const store = globalThis;
 
-let redis = globalForRedis.redis;
-let connectPromise = globalForRedis.redisConnectPromise;
-
-if (!redis) {
-  redis = createClient({
+function createRedis() {
+  const client = createClient({
     url: process.env.REDIS_URL,
-
+    disableOfflineQueue: true, // disconnected থাকলে সাথে সাথে fail
     socket: {
-      connectTimeout: 10000,
-      reconnectStrategy: (retries) => {
-        return Math.min(retries * 500, 5000);
-      },
+      connectTimeout: 3000,
+      // ২ বার চেষ্টা করে থেমে যাবে
+      reconnectStrategy: (retries) => (retries >= 2 ? false : 500),
     },
   });
 
-  redis.on("error", (err) => {
+  client.on("error", (err) => {
     console.error("Redis error:", err.message);
   });
 
-  globalForRedis.redis = redis;
+  return client;
 }
 
 export async function getRedis() {
-  if (redis.isReady) return redis;
+  let client = store.redis;
 
-  if (!connectPromise) {
-    connectPromise = redis.connect().catch((error) => {
-      connectPromise = null;
-      globalForRedis.redisConnectPromise = null;
-      throw error;
-    });
-
-    globalForRedis.redisConnectPromise = connectPromise;
+  // client না থাকলে বা পুরোপুরি বন্ধ হলে নতুন বানাবে
+  if (!client || !client.isOpen) {
+    client = createRedis();
+    store.redis = client;
+    store.redisConnect = client.connect().catch(() => null);
   }
 
-  await connectPromise;
+  await store.redisConnect;
 
-  return redis;
+  return client.isReady ? client : null;
 }

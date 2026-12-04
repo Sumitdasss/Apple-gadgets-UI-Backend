@@ -86,9 +86,7 @@ router.get("/public-search", getPublicCompareProducts);
 
 router.get(
   "/products",
-  verifyToken,
-  authorizeRoles("customer", "employee", "admin"),
-  getProducts
+ getProducts
 );
 router.get("/order", getOrders);
 router.patch("/bulk-update", bulkUpdateOrders);

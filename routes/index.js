@@ -86,7 +86,8 @@ router.get("/public-search", getPublicCompareProducts);
 
 router.get(
   "/products",
- 
+
+  getProducts
 );
 router.get("/order", getOrders);
 router.patch("/bulk-update", bulkUpdateOrders);

@@ -1546,6 +1546,7 @@ export const getReviewSummary = async (req, res) => {
 export const getDesktopProducts = async (req, res) => {
   try {
     const cacheKey = `desktop:${JSON.stringify(req.query)}`;
+
     const cached = await getCachedResponse(res, cacheKey);
 
     if (cached.hit) {
@@ -1566,15 +1567,58 @@ export const getDesktopProducts = async (req, res) => {
 
     const categorySlug = String(
       req.query.category || "desktop-offer"
-    ).trim().toLowerCase();
+    )
+      .trim()
+      .toLowerCase();
+
+    const mainCategorySlug = String(
+      req.query.mainCategory || ""
+    )
+      .trim()
+      .toLowerCase();
 
     const filter = {};
 
-    if (categorySlug && categorySlug !== "all") {
-      const found = await applyCategoryFilter(filter, categorySlug);
+    // =====================================
+    // MAIN CATEGORY FILTER
+    // =====================================
 
-      if (!found) {
-        const emptyResponse = {
+    if (mainCategorySlug) {
+      const mainCategory = await Category.findOne({
+        slug: mainCategorySlug,
+      })
+        .select("_id")
+        .lean();
+
+      if (!mainCategory) {
+        return sendCachedResponse(res, cacheKey, {
+          success: true,
+          count: 0,
+          total: 0,
+          page,
+          limit,
+          totalPages: 0,
+          products: [],
+          message: `Main category not found: ${mainCategorySlug}`,
+        });
+      }
+
+      filter.category = mainCategory._id;
+    }
+
+    // =====================================
+    // SUB CATEGORY FILTER
+    // =====================================
+
+    if (categorySlug && categorySlug !== "all") {
+      const category = await Category.findOne({
+        slug: categorySlug,
+      })
+        .select("_id")
+        .lean();
+
+      if (!category) {
+        return sendCachedResponse(res, cacheKey, {
           success: true,
           count: 0,
           total: 0,
@@ -1583,25 +1627,37 @@ export const getDesktopProducts = async (req, res) => {
           totalPages: 0,
           products: [],
           message: `Category not found: ${categorySlug}`,
-        };
+        });
+      }
 
-        return sendCachedResponse(res, cacheKey, emptyResponse);
+      // Main category না থাকলে category field-এ সরাসরি filter
+      if (!mainCategorySlug) {
+        filter.category = category._id;
+      } else {
+        // Main category-র অধীনে subcategory
+        filter.subCategory = category._id;
       }
     }
+
+    // =====================================
+    // OFFER FILTER
+    // =====================================
 
     const offer = String(req.query.offer || "").toLowerCase();
 
     if (["true", "1", "yes"].includes(offer)) {
-      const offerConditions = [
-        { $gt: ["$price", 0] },
-        { $gt: ["$discountPrice", 0] },
-        { $lt: ["$discountPrice", "$price"] },
-      ];
-
-      filter.$expr = filter.$expr
-        ? { $and: [filter.$expr, ...offerConditions] }
-        : { $and: offerConditions };
+      filter.$expr = {
+        $and: [
+          { $gt: ["$price", 0] },
+          { $gt: ["$discountPrice", 0] },
+          { $lt: ["$discountPrice", "$price"] },
+        ],
+      };
     }
+
+    // =====================================
+    // FETCH PRODUCTS
+    // =====================================
 
     const [products, total] = await Promise.all([
       Product.find(filter)

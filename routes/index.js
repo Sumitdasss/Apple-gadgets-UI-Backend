@@ -82,14 +82,11 @@ router.post( "/sub", upload.fields([ { name: "image", maxCount: 1 }, { name: "ba
 router.get("/tree", categoryCacheMiddleware, getFullCategoryTree);
 router.get("/order-activity", OderActivity);
 router.get("/summary", getDashboardSummary);
-router.get("/public-search", verifyToken,
-  authorizeRoles("customer","employee","admin"), getPublicCompareProducts); 
+router.get("/public-search", getPublicCompareProducts); 
 
 router.get(
   "/products",
-  verifyToken,
-  authorizeRoles("customer","employee","admin"),
-  getProducts
+ 
 );
 router.get("/order", getOrders);
 router.patch("/bulk-update", bulkUpdateOrders);

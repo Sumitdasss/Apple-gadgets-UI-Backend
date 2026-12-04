@@ -1160,6 +1160,52 @@ export const getProducts = async (req, res) => {
   }
 };
 
+
+export const getPublicCompareProducts = async (req, res) => {
+  try {
+    const search = cleanString(req.query.search);
+
+    if (!search || search.length < 2) {
+      return res.status(200).json({
+        success: true,
+        products: [],
+      });
+    }
+
+    const safeSearch = escapeRegex(search);
+
+    const filter = {
+      $or: [
+        { name: { $regex: safeSearch, $options: "i" } },
+        { slug: { $regex: safeSearch, $options: "i" } },
+        { sku: { $regex: safeSearch, $options: "i" } },
+      ],
+    };
+
+    const products = await Product.find(filter)
+      .select(
+        "name slug sku brand price discountPrice image images specifications"
+      )
+      .sort({ createdAt: -1 })
+      .limit(8)
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      count: products.length,
+      products,
+    });
+
+  } catch (error) {
+    console.error("PUBLIC COMPARE SEARCH ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to search products",
+    });
+  }
+};
+
 /* =====================================================
    10. GET PRODUCT BY ID
 ===================================================== */

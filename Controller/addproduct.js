@@ -1095,14 +1095,35 @@ export const getAllProduct = async (req, res) => {
    9. SEARCH PRODUCTS
 ===================================================== */
 
+
+// =====================================================
+// REUSABLE PRODUCT SEARCH FILTER
+// =====================================================
+
+const buildProductSearchFilter = (search) => {
+  if (!search) return {};
+
+  const safeSearch = escapeRegex(search);
+
+  return {
+    $or: [
+      { name: { $regex: safeSearch, $options: "i" } },
+      { slug: { $regex: safeSearch, $options: "i" } },
+      { sku: { $regex: safeSearch, $options: "i" } },
+    ],
+  };
+};
+
+
+// =====================================================
+// 1. GET ALL PRODUCTS (OPTIMIZED)
+// =====================================================
+
 export const getProducts = async (req, res) => {
   try {
-    const cacheKey = `search:${JSON.stringify(req.query)}`;
-    const cached = await getCachedResponse(res, cacheKey);
-
-    if (cached.hit) {
-      return res.status(200).json(cached.data);
-    }
+    // -----------------------------------------------
+    // SEARCH PARAMETERS
+    // -----------------------------------------------
 
     const page = Math.max(
       1,
@@ -1115,29 +1136,56 @@ export const getProducts = async (req, res) => {
     );
 
     const skip = (page - 1) * limit;
+
     const search = cleanString(req.query.search);
-    const filter = {};
 
-    if (search) {
-      const safeSearch = escapeRegex(search);
+    // -----------------------------------------------
+    // NORMALIZED REDIS CACHE KEY
+    // -----------------------------------------------
 
-      filter.$or = [
-        { name: { $regex: safeSearch, $options: "i" } },
-        { slug: { $regex: safeSearch, $options: "i" } },
-        { sku: { $regex: safeSearch, $options: "i" } },
-      ];
+    const normalizedSearch = search.toLowerCase();
+
+    const cacheKey = [
+      "products:v2",
+      `page:${page}`,
+      `limit:${limit}`,
+      `search:${encodeURIComponent(normalizedSearch)}`,
+    ].join(":");
+
+    // -----------------------------------------------
+    // REDIS CACHE CHECK
+    // -----------------------------------------------
+
+    const cached = await getCachedResponse(res, cacheKey);
+
+    if (cached.hit) {
+      return res.status(200).json(cached.data);
     }
+
+    // -----------------------------------------------
+    // MONGODB FILTER
+    // -----------------------------------------------
+
+    const filter = buildProductSearchFilter(search);
+
+    // -----------------------------------------------
+    // PARALLEL DATABASE QUERIES
+    // -----------------------------------------------
 
     const [products, total] = await Promise.all([
       Product.find(filter)
         .select("-__v")
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .lean(),
 
       Product.countDocuments(filter),
     ]);
+
+    // -----------------------------------------------
+    // RESPONSE
+    // -----------------------------------------------
 
     const response = {
       success: true,
@@ -1150,6 +1198,7 @@ export const getProducts = async (req, res) => {
     };
 
     return sendCachedResponse(res, cacheKey, response);
+
   } catch (error) {
     console.error("GET PRODUCTS ERROR:", error);
 
@@ -1161,8 +1210,16 @@ export const getProducts = async (req, res) => {
 };
 
 
+// =====================================================
+// 2. PUBLIC COMPARE SEARCH (OPTIMIZED)
+// =====================================================
+
 export const getPublicCompareProducts = async (req, res) => {
   try {
+    // -----------------------------------------------
+    // SEARCH VALIDATION
+    // -----------------------------------------------
+
     const search = cleanString(req.query.search);
 
     if (!search || search.length < 2) {
@@ -1172,29 +1229,51 @@ export const getPublicCompareProducts = async (req, res) => {
       });
     }
 
-    const safeSearch = escapeRegex(search);
+    // -----------------------------------------------
+    // NORMALIZED CACHE KEY
+    // -----------------------------------------------
 
-    const filter = {
-      $or: [
-        { name: { $regex: safeSearch, $options: "i" } },
-        { slug: { $regex: safeSearch, $options: "i" } },
-        { sku: { $regex: safeSearch, $options: "i" } },
-      ],
-    };
+    const normalizedSearch = search.toLowerCase();
+
+    const cacheKey = `compare:products:v2:${encodeURIComponent(
+      normalizedSearch
+    )}`;
+
+    // -----------------------------------------------
+    // REDIS CACHE CHECK
+    // -----------------------------------------------
+
+    const cached = await getCachedResponse(res, cacheKey);
+
+    if (cached.hit) {
+      return res.status(200).json(cached.data);
+    }
+
+    // -----------------------------------------------
+    // MONGODB SEARCH
+    // -----------------------------------------------
+
+    const filter = buildProductSearchFilter(search);
 
     const products = await Product.find(filter)
       .select(
         "name slug sku brand price discountPrice image images specifications"
       )
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .limit(8)
       .lean();
 
-    return res.status(200).json({
+    // -----------------------------------------------
+    // RESPONSE
+    // -----------------------------------------------
+
+    const response = {
       success: true,
       count: products.length,
       products,
-    });
+    };
+
+    return sendCachedResponse(res, cacheKey, response);
 
   } catch (error) {
     console.error("PUBLIC COMPARE SEARCH ERROR:", error);
@@ -1205,6 +1284,7 @@ export const getPublicCompareProducts = async (req, res) => {
     });
   }
 };
+
 
 /* =====================================================
    10. GET PRODUCT BY ID

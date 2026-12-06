@@ -18,6 +18,16 @@ import {
   createSubChildCategory,
   getFullCategoryTree,
   updateCategoryBanner,
+  // ---- নতুন: update ----
+  updateMainCategory,
+  updateSubCategory,
+  updateChildCategory,
+  updateSubChildCategory,
+  // ---- নতুন: delete (cascade) ----
+  deleteMainCategory,
+  deleteSubCategory,
+  deleteChildCategory,
+  deleteSubChildCategory,
 } from "../Controller/Catgorihandelar.js";
 
 import { categoryCacheMiddleware } from "../utils/categoryCache.js";
@@ -83,6 +93,14 @@ const adminAuth = [
 ];
 
 /* ------------------------------------------------------------------ */
+/* Category image upload (create + update দুটোতেই একই)                 */
+/* ------------------------------------------------------------------ */
+const categoryUpload = upload.fields([
+  { name: "image", maxCount: 1 },
+  { name: "bannerImage", maxCount: 1 },
+]);
+
+/* ------------------------------------------------------------------ */
 /* Admin profile                                                       */
 /* ------------------------------------------------------------------ */
 router.get("/Admin-me", ...adminAuth, getAdminProfile);
@@ -125,51 +143,29 @@ router.get("/products/:id", ...adminAuth, getProductById);
 router.delete("/products/:id", ...adminAuth, deleteProduct);
 // legacy path used by some frontend calls
 
-
 /* ------------------------------------------------------------------ */
-/* Categories (admin create / banner)                                  */
-/* Tree can stay readable for storefront; create/update need admin      */
+/* Categories (admin create / update / delete / banner)                */
 /* ------------------------------------------------------------------ */
-router.post(
-  "/main",
-  ...adminAuth,
-  upload.fields([
-    { name: "image", maxCount: 1 },
-    { name: "bannerImage", maxCount: 1 },
-  ]),
-  createMainCategory
-);
 
-router.post(
-  "/sub",
-  ...adminAuth,
-  upload.fields([
-    { name: "image", maxCount: 1 },
-    { name: "bannerImage", maxCount: 1 },
-  ]),
-  createSubCategory
-);
+// ---------- CREATE ----------
+router.post("/main", ...adminAuth, categoryUpload, createMainCategory);
+router.post("/sub", ...adminAuth, categoryUpload, createSubCategory);
+router.post("/child", ...adminAuth, categoryUpload, createChildCategory);
+router.post("/sub-child", ...adminAuth, categoryUpload, createSubChildCategory);
 
-router.post(
-  "/child",
-  ...adminAuth,
-  upload.fields([
-    { name: "image", maxCount: 1 },
-    { name: "bannerImage", maxCount: 1 },
-  ]),
-  createChildCategory
-);
+// ---------- UPDATE ----------
+router.put("/main/:id", ...adminAuth, categoryUpload, updateMainCategory);
+router.put("/sub/:id", ...adminAuth, categoryUpload, updateSubCategory);
+router.put("/child/:id", ...adminAuth, categoryUpload, updateChildCategory);
+router.put("/sub-child/:id", ...adminAuth, categoryUpload, updateSubChildCategory);
 
-router.post(
-  "/sub-child",
-  ...adminAuth,
-  upload.fields([
-    { name: "image", maxCount: 1 },
-    { name: "bannerImage", maxCount: 1 },
-  ]),
-  createSubChildCategory
-);
+// ---------- DELETE (ভেতরের সব category সহ) ----------
+router.delete("/main/:id", ...adminAuth, deleteMainCategory);
+router.delete("/sub/:id", ...adminAuth, deleteSubCategory);
+router.delete("/child/:id", ...adminAuth, deleteChildCategory);
+router.delete("/sub-child/:id", ...adminAuth, deleteSubChildCategory);
 
+// ---------- BANNER ----------
 router.patch("/:type/:id/banner", ...adminAuth, updateCategoryBanner);
 
 // Admin also needs tree for product forms — keep cache, require auth here
@@ -230,6 +226,11 @@ router.get(
 );
 router.post("/assignOrder", ...adminAuth, assignOrder);
 router.patch("/reassignOrder/:orderId", ...adminAuth, reassignOrder);
+
+/* ------------------------------------------------------------------ */
+/* Catch-all single-segment routes — সবসময় একদম শেষে থাকবে             */
+/* ------------------------------------------------------------------ */
 router.delete("/:id", ...adminAuth, deleteProduct);
 router.get("/:id", ...adminAuth, getProductById);
+
 export default router;

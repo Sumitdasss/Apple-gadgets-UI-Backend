@@ -902,6 +902,88 @@ export const getFullCategoryTree = async (req, res) => {
    DELETE /category/sub-child/:id
 ====================================================== */
 
+
+/* ======================================================
+   CASCADE DELETE CONTROLLERS
+
+   >>> আপনার category controller ফাইলে আগের চারটা delete function
+   >>> (section 13, 14, 15, 16):
+   >>>   deleteSubChildCategory
+   >>>   deleteChildCategory
+   >>>   deleteSubCategory
+   >>>   deleteMainCategory
+   >>> মুছে দিয়ে তার জায়গায় এই পুরো কোড paste করুন।
+
+   Export এর নাম আগের মতোই, তাই routes বদলাতে হবে না।
+   নতুন কোনো import লাগবে না।
+
+   কী বদলেছে:
+   - Main category delete করলে তার নিচের সব Sub / Child / SubChild মুছে যায়
+   - Sub category delete করলে তার নিচের সব Child / SubChild মুছে যায়
+   - Child category delete করলে তার নিচের সব SubChild মুছে যায়
+   - parent এর counts আর id-array গুলো ঠিকমতো আপডেট হয়
+====================================================== */
+
+/* ---------- counts আবার গুনে ঠিক করার helper ---------- */
+
+const refreshChildCounts = async (childId) => {
+  if (!childId) return;
+
+  const subChildCount = await SubChildCategory.countDocuments({
+    childCategory: childId,
+  });
+
+  await ChildCategory.findByIdAndUpdate(childId, {
+    $set: {
+      "counts.subChildCategories": subChildCount,
+      "counts.total": subChildCount,
+    },
+  });
+};
+
+const refreshSubCounts = async (subId) => {
+  if (!subId) return;
+
+  const [childCount, subChildCount] = await Promise.all([
+    ChildCategory.countDocuments({ subCategory: subId }),
+    SubChildCategory.countDocuments({ subCategory: subId }),
+  ]);
+
+  await SubCategory.findByIdAndUpdate(subId, {
+    $set: {
+      "counts.childCategories": childCount,
+      "counts.subChildCategories": subChildCount,
+      "counts.total": childCount + subChildCount,
+    },
+  });
+};
+
+const refreshMainCounts = async (mainId) => {
+  if (!mainId) return;
+
+  const [subCount, childCount, subChildCount] = await Promise.all([
+    SubCategory.countDocuments({ mainCategory: mainId }),
+    ChildCategory.countDocuments({ mainCategory: mainId }),
+    SubChildCategory.countDocuments({ mainCategory: mainId }),
+  ]);
+
+  await MainCategory.findByIdAndUpdate(mainId, {
+    $set: {
+      "counts.subCategories": subCount,
+      "counts.childCategories": childCount,
+      "counts.subChildCategories": subChildCount,
+      "counts.total": subCount + childCount + subChildCount,
+    },
+  });
+};
+
+const idsOf = (docs) => docs.map((doc) => doc._id);
+
+/* ======================================================
+   13. DELETE SUB CHILD CATEGORY
+   DELETE /category/sub-child/:id
+====================================================== */
+
 export const deleteSubChildCategory = async (req, res) => {
   try {
     const { id } = req.params;
@@ -922,32 +1004,24 @@ export const deleteSubChildCategory = async (req, res) => {
       });
     }
 
+    await SubChildCategory.findByIdAndDelete(id);
+
     await Promise.all([
       ChildCategory.findByIdAndUpdate(category.childCategory, {
         $pull: { subChildCategories: category._id },
-        $inc: {
-          "counts.subChildCategories": -1,
-          "counts.total": -1,
-        },
       }),
-
       SubCategory.findByIdAndUpdate(category.subCategory, {
         $pull: { subChildCategories: category._id },
-        $inc: {
-          "counts.subChildCategories": -1,
-          "counts.total": -1,
-        },
       }),
-
       MainCategory.findByIdAndUpdate(category.mainCategory, {
         $pull: { subChildCategories: category._id },
-        $inc: {
-          "counts.subChildCategories": -1,
-          "counts.total": -1,
-        },
       }),
+    ]);
 
-      SubChildCategory.findByIdAndDelete(id),
+    await Promise.all([
+      refreshChildCounts(category.childCategory),
+      refreshSubCounts(category.subCategory),
+      refreshMainCounts(category.mainCategory),
     ]);
 
     await clearCategoryCache();
@@ -962,7 +1036,7 @@ export const deleteSubChildCategory = async (req, res) => {
 };
 
 /* ======================================================
-   14. DELETE CHILD CATEGORY
+   14. DELETE CHILD CATEGORY (+ এর নিচের সব SubChild)
    DELETE /category/child/:id
 ====================================================== */
 
@@ -986,36 +1060,36 @@ export const deleteChildCategory = async (req, res) => {
       });
     }
 
-    const subChildCount = await SubChildCategory.countDocuments({
-      childCategory: id,
-    });
+    const subChildren = await SubChildCategory.find({ childCategory: id })
+      .select("_id")
+      .lean();
 
-    if (subChildCount > 0) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Cannot delete Child Category because it contains Sub Child Categories",
-      });
+    const subChildIds = idsOf(subChildren);
+
+    if (subChildIds.length > 0) {
+      await SubChildCategory.deleteMany({ _id: { $in: subChildIds } });
     }
+
+    await ChildCategory.findByIdAndDelete(id);
 
     await Promise.all([
       SubCategory.findByIdAndUpdate(category.subCategory, {
-        $pull: { childCategories: category._id },
-        $inc: {
-          "counts.childCategories": -1,
-          "counts.total": -1,
+        $pull: {
+          childCategories: category._id,
+          subChildCategories: { $in: subChildIds },
         },
       }),
-
       MainCategory.findByIdAndUpdate(category.mainCategory, {
-        $pull: { childCategories: category._id },
-        $inc: {
-          "counts.childCategories": -1,
-          "counts.total": -1,
+        $pull: {
+          childCategories: category._id,
+          subChildCategories: { $in: subChildIds },
         },
       }),
+    ]);
 
-      ChildCategory.findByIdAndDelete(id),
+    await Promise.all([
+      refreshSubCounts(category.subCategory),
+      refreshMainCounts(category.mainCategory),
     ]);
 
     await clearCategoryCache();
@@ -1023,6 +1097,10 @@ export const deleteChildCategory = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Child category deleted successfully",
+      deleted: {
+        childCategories: 1,
+        subChildCategories: subChildIds.length,
+      },
     });
   } catch (error) {
     return sendError(res, "Failed to delete child category", error);
@@ -1030,7 +1108,7 @@ export const deleteChildCategory = async (req, res) => {
 };
 
 /* ======================================================
-   15. DELETE SUB CATEGORY
+   15. DELETE SUB CATEGORY (+ এর নিচের সব Child ও SubChild)
    DELETE /category/sub/:id
 ====================================================== */
 
@@ -1054,51 +1132,44 @@ export const deleteSubCategory = async (req, res) => {
       });
     }
 
-    const childCount = await ChildCategory.countDocuments({
-      subCategory: id,
-    });
-
-    if (childCount > 0) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Cannot delete Sub Category because it contains Child Categories",
-      });
-    }
-
-    const subChildCount = await SubChildCategory.countDocuments({
-      subCategory: id,
-    });
-
-    if (subChildCount > 0) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Cannot delete Sub Category because it contains Sub Child Categories",
-      });
-    }
-
-    await Promise.all([
-      MainCategory.findByIdAndUpdate(category.mainCategory, {
-        $pull: {
-          subCategories: category._id,
-          childCategories: { $in: [] },
-          subChildCategories: { $in: [] },
-        },
-        $inc: {
-          "counts.subCategories": -1,
-          "counts.total": -1,
-        },
-      }),
-
-      SubCategory.findByIdAndDelete(id),
+    const [children, subChildren] = await Promise.all([
+      ChildCategory.find({ subCategory: id }).select("_id").lean(),
+      SubChildCategory.find({ subCategory: id }).select("_id").lean(),
     ]);
+
+    const childIds = idsOf(children);
+    const subChildIds = idsOf(subChildren);
+
+    if (subChildIds.length > 0) {
+      await SubChildCategory.deleteMany({ _id: { $in: subChildIds } });
+    }
+
+    if (childIds.length > 0) {
+      await ChildCategory.deleteMany({ _id: { $in: childIds } });
+    }
+
+    await SubCategory.findByIdAndDelete(id);
+
+    await MainCategory.findByIdAndUpdate(category.mainCategory, {
+      $pull: {
+        subCategories: category._id,
+        childCategories: { $in: childIds },
+        subChildCategories: { $in: subChildIds },
+      },
+    });
+
+    await refreshMainCounts(category.mainCategory);
 
     await clearCategoryCache();
 
     return res.status(200).json({
       success: true,
       message: "Sub category deleted successfully",
+      deleted: {
+        subCategories: 1,
+        childCategories: childIds.length,
+        subChildCategories: subChildIds.length,
+      },
     });
   } catch (error) {
     return sendError(res, "Failed to delete sub category", error);
@@ -1106,7 +1177,7 @@ export const deleteSubCategory = async (req, res) => {
 };
 
 /* ======================================================
-   16. DELETE MAIN CATEGORY
+   16. DELETE MAIN CATEGORY (+ এর নিচের সব কিছু)
    DELETE /category/main/:id
 ====================================================== */
 
@@ -1136,19 +1207,10 @@ export const deleteMainCategory = async (req, res) => {
       SubChildCategory.countDocuments({ mainCategory: id }),
     ]);
 
-    if (subCount > 0 || childCount > 0 || subChildCount > 0) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Cannot delete Main Category because it contains child categories",
-        counts: {
-          subCategories: subCount,
-          childCategories: childCount,
-          subChildCategories: subChildCount,
-        },
-      });
-    }
-
+    // নিচের লেভেল থেকে উপরের দিকে মুছছি
+    await SubChildCategory.deleteMany({ mainCategory: id });
+    await ChildCategory.deleteMany({ mainCategory: id });
+    await SubCategory.deleteMany({ mainCategory: id });
     await MainCategory.findByIdAndDelete(id);
 
     await clearCategoryCache();
@@ -1156,15 +1218,25 @@ export const deleteMainCategory = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Main category deleted successfully",
+      deleted: {
+        mainCategories: 1,
+        subCategories: subCount,
+        childCategories: childCount,
+        subChildCategories: subChildCount,
+      },
     });
   } catch (error) {
     return sendError(res, "Failed to delete main category", error);
   }
 };
 
+
 /* ======================================================
    17. UPDATE CATEGORY BANNER
    PATCH /category/:type/:id/banner
+
+   >>> এটা আপনার আগের ফাইলের section 17, হুবহু একই।
+   >>> category controller ফাইলের একদম নিচে (deleteMainCategory এর পরে) paste করুন।
 ====================================================== */
 
 export const updateCategoryBanner = async (req, res) => {

@@ -1321,3 +1321,155 @@ export const updateCategoryBanner = async (req, res) => {
     return sendError(res, "Failed to update category banner", error);
   }
 };
+
+
+const UPDATE_CONFIG = {
+  main: {
+    Model: MainCategory,
+    label: "Main category",
+    scopeField: null,
+  },
+  sub: {
+    Model: SubCategory,
+    label: "Sub category",
+    scopeField: "mainCategory",
+  },
+  child: {
+    Model: ChildCategory,
+    label: "Child category",
+    scopeField: "subCategory",
+  },
+  "sub-child": {
+    Model: SubChildCategory,
+    label: "Sub child category",
+    scopeField: "childCategory",
+  },
+};
+
+const hasUploadedFile = (req, fieldName) =>
+  Boolean(getUploadedFile(req, fieldName));
+
+const makeUpdateHandler = (type) => async (req, res) => {
+  try {
+    const { Model, label, scopeField } = UPDATE_CONFIG[type];
+    const { id } = req.params;
+
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid ${label.toLowerCase()} ID`,
+      });
+    }
+
+    const category = await Model.findById(id).lean();
+
+    if (!category) {
+      return res.status(404).json({
+        success: false,
+        message: `${label} not found`,
+      });
+    }
+
+    const updates = {};
+
+    // ---------- name ----------
+    if (req.body.name !== undefined) {
+      if (!validName(req.body.name)) {
+        return res.status(400).json({
+          success: false,
+          message: `${label} name is required`,
+        });
+      }
+      updates.name = req.body.name.trim();
+    }
+
+    // ---------- slug ----------
+    if (req.body.slug !== undefined) {
+      const slug = createSlug(req.body.slug);
+
+      if (!slug) {
+        return res.status(400).json({
+          success: false,
+          message: "A valid category slug is required",
+        });
+      }
+
+      updates.slug = slug;
+    }
+
+    // ---------- duplicate slug (same parent এর ভেতরে) ----------
+    if (updates.slug && updates.slug !== category.slug) {
+      const duplicateFilter = {
+        _id: { $ne: id },
+        slug: updates.slug,
+      };
+
+      if (scopeField) {
+        duplicateFilter[scopeField] = category[scopeField];
+      }
+
+      const existing = await checkDuplicateSlug(Model, duplicateFilter);
+
+      if (existing) {
+        return res.status(409).json({
+          success: false,
+          message: `${label} with this slug already exists`,
+        });
+      }
+    }
+
+    // ---------- description / sortOrder ----------
+    if (req.body.description !== undefined) {
+      updates.description = String(req.body.description);
+    }
+
+    if (req.body.sortOrder !== undefined) {
+      updates.sortOrder = safeSortOrder(req.body.sortOrder);
+    }
+
+    // ---------- images (শুধু নতুন ফাইল আপলোড হলে বদলাবে) ----------
+    if (hasUploadedFile(req, "image")) {
+      updates.image = getUploadedImageUrl(req, "image");
+    }
+
+    if (hasUploadedFile(req, "bannerImage")) {
+      updates.bannerImage = getUploadedImageUrl(req, "bannerImage");
+      updates.bannerPublicId = getUploadedPublicId(req, "bannerImage");
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Nothing to update",
+      });
+    }
+
+    const updated = await Model.findByIdAndUpdate(
+      id,
+      { $set: updates },
+      { new: true, runValidators: true }
+    );
+
+    await clearCategoryCache();
+
+    return res.status(200).json({
+      success: true,
+      message: `${label} updated successfully`,
+      category: updated,
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "A category with this slug already exists",
+      });
+    }
+
+    return sendError(res, "Failed to update category", error);
+  }
+};
+
+export const updateMainCategory = makeUpdateHandler("main");
+export const updateSubCategory = makeUpdateHandler("sub");
+export const updateChildCategory = makeUpdateHandler("child");
+export const updateSubChildCategory = makeUpdateHandler("sub-child");

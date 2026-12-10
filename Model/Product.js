@@ -340,7 +340,6 @@ productSchema.index({ createdAt: -1 });
 productSchema.index({ createdAt: -1, _id: -1 });
 
 productSchema.index({ name: 1 });
-productSchema.index({ slug: 1 });
 productSchema.index({ sku: 1 });
 const Product =
   mongoose.models.Product || mongoose.model("Product", productSchema);

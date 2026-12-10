@@ -127,45 +127,51 @@ const productSchema = new mongoose.Schema(
     // COLORS
     // =========================
 
-    colors: [
-      {
-        name: {
-          type: String,
-          trim: true,
-        },
-
-        code: {
-          type: String,
-          trim: true,
-        },
-
-        image: {
-          type: String,
-          trim: true,
-          default: "",
-        },
-      },
-    ],
+   colors: [
+  {
+    name: {
+      type: String,
+      trim: true,
+    },
+    code: {
+      type: String,
+      trim: true,
+    },
+    image: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    imagePublicId: {
+      type: String,
+      default: "",
+    },
+  },
+],
 
     // =========================
     // VARIANTS
     // =========================
 variants: [
   {
-    color: {
-      name: {
-        type: String,
-        default: "",
-      },
-      code: {
-        type: String,
-        default: "",
-      },
-      image: {
-        type: String,
-        default: "",
-      },
-    },
+color: {
+  name: {
+    type: String,
+    default: "",
+  },
+  code: {
+    type: String,
+    default: "",
+  },
+  image: {
+    type: String,
+    default: "",
+  },
+  imagePublicId: {
+    type: String,
+    default: "",
+  },
+},
 
     ram: {
       type: String,
@@ -272,6 +278,10 @@ descriptionSections: [
       type: String,
       default: "",
     },
+    imagePublicId: {
+      type: String,
+      default: "",
+    },
   },
 ],
     isActive: {
@@ -313,9 +323,14 @@ descriptionSections: [
     // =========================
 
     images: {
-      type: [String],
-      default: [],
-    },
+  type: [String],
+  default: [],
+},
+
+imagePublicIds: {
+  type: [String],
+  default: [],
+},
   },
   {
     timestamps: true,

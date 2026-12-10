@@ -2,7 +2,7 @@
 import mongoose from "mongoose";
 import Product from "../Model/Product.js";
 import Review from "../Model/Review.js";
-
+import cloudinary from "../config/cloudnary.js";
 import {
   MainCategory,
   SubCategory,
@@ -403,7 +403,26 @@ const saveProduct = async (req, res, isUpdate = false) => {
       getOldArray(existingProduct, "additionalCategories")
     );
 
-    const variants = normalizeVariants(variantsInput);
+    const oldVariants = existingProduct?.variants || [];
+
+const variants = normalizeVariants(variantsInput).map(
+  (variant) => {
+    const oldVariant = oldVariants.find(
+      (item) =>
+        item.color?.image &&
+        item.color.image === variant.color?.image
+    );
+
+    return {
+      ...variant,
+      color: {
+        ...variant.color,
+        imagePublicId:
+          oldVariant?.color?.imagePublicId || "",
+      },
+    };
+  }
+);
 
     if (
       additionalCategoriesInput.some(
@@ -449,71 +468,121 @@ const saveProduct = async (req, res, isUpdate = false) => {
 
     const files = req.files || {};
 
-    const newImages = (files.images || []).map((file) => file.path);
-    const newColorImages = (files.colorImages || []).map(
-      (file) => file.path
-    );
-    const newDescriptionSectionImages = (
-      files.descriptionSectionImages || []
-    ).map((file) => file.path);
+ // Uploaded images with URL + Public ID
+const uploadedImages = (files.images || []).map((file) => ({
+  url: file.path,
+  publicId: file.filename,
+}));
 
-    const oldImages = Array.isArray(existingProduct?.images)
-      ? existingProduct.images
-      : [];
+const uploadedColorImages = (
+  files.colorImages || []
+).map((file) => ({
+  url: file.path,
+  publicId: file.filename,
+}));
 
-    const submittedExistingImages = parseJSON(
-      body.existingImages,
-      oldImages
-    );
+const uploadedDescriptionImages = (
+  files.descriptionSectionImages || []
+).map((file) => ({
+  url: file.path,
+  publicId: file.filename,
+}));
 
-    if (!Array.isArray(submittedExistingImages)) {
-      throw new Error("Existing images must be an array");
-    }
+const oldImages = Array.isArray(existingProduct?.images)
+  ? existingProduct.images
+  : [];
 
-    const retainedImages = submittedExistingImages.filter(
-      (image) =>
-        typeof image === "string" && oldImages.includes(image)
-    );
+const oldImagePublicIds = Array.isArray(
+  existingProduct?.imagePublicIds
+)
+  ? existingProduct.imagePublicIds
+  : [];
 
-    const images = isUpdate
-      ? [...retainedImages, ...newImages]
-      : newImages;
+const submittedExistingImages = parseJSON(
+  body.existingImages,
+  oldImages
+);
 
-    if (images.length === 0) {
-      throw new Error("At least one product image is required");
-    }
+if (!Array.isArray(submittedExistingImages)) {
+  throw new Error("Existing images must be an array");
+}
 
-    let colorImageIndex = 0;
+const retainedImages = submittedExistingImages.filter(
+  (image) =>
+    typeof image === "string" && oldImages.includes(image)
+);
 
-    const colors = colorsInput.map((color) => {
-      const safeColor =
-        color &&
-        typeof color === "object" &&
-        !Array.isArray(color)
-          ? color
-          : { name: cleanString(color) };
+const retainedImagePublicIds = retainedImages.map((image) => {
+  const index = oldImages.indexOf(image);
+  return oldImagePublicIds[index] || "";
+});
 
-      let image = cleanString(
-        safeColor.existingImage || safeColor.image || ""
-      );
+const images = [
+  ...retainedImages,
+  ...uploadedImages.map((item) => item.url),
+];
 
-      const needsNewImage =
-        toBoolean(safeColor.hasNewImage) ||
-        toBoolean(safeColor.imageFile) ||
-        !image;
+const imagePublicIds = [
+  ...retainedImagePublicIds,
+  ...uploadedImages.map((item) => item.publicId),
+];
 
-      if (needsNewImage && newColorImages[colorImageIndex]) {
-        image = newColorImages[colorImageIndex];
-        colorImageIndex++;
-      }
+if (images.length === 0) {
+  throw new Error("At least one product image is required");
+}
 
-      return {
-        ...safeColor,
-        name: cleanString(safeColor.name),
-        code: cleanString(safeColor.code) || "#000000",
-        image,
-      };
-    });
+let colorImageIndex = 0;
+
+const oldColors = existingProduct?.colors || [];
+
+const colors = colorsInput.map((color) => {
+  const safeColor =
+    color &&
+    typeof color === "object" &&
+    !Array.isArray(color)
+      ? color
+      : { name: cleanString(color) };
+
+  let image = cleanString(
+    safeColor.existingImage || safeColor.image || ""
+  );
+
+  let imagePublicId = "";
+
+  // Find previous image ID
+  const oldColor = oldColors.find(
+    (item) => item.image === image
+  );
+
+  if (oldColor) {
+    imagePublicId = oldColor.imagePublicId || "";
+  }
+
+  const needsNewImage =
+    toBoolean(safeColor.hasNewImage) ||
+    toBoolean(safeColor.imageFile) ||
+    !image;
+
+  if (
+    needsNewImage &&
+    uploadedColorImages[colorImageIndex]
+  ) {
+    const uploaded = uploadedColorImages[colorImageIndex];
+
+    image = uploaded.url;
+    imagePublicId = uploaded.publicId;
+
+    colorImageIndex++;
+  }
+
+  return {
+    ...safeColor,
+    name: cleanString(safeColor.name),
+    code: cleanString(safeColor.code) || "#000000",
+    image,
+    imagePublicId,
+  };
+});
 
     const calculatedDiscountPercentage =
       discountPrice !== null && price > 0
@@ -553,18 +622,38 @@ const saveProduct = async (req, res, isUpdate = false) => {
       specifications,
       keyFeatures,
 
-      descriptionSections: descriptionSectionsInput.map(
-        (section) => ({
-          title: cleanString(section.title),
-          description: cleanString(section.description),
-          image:
-            section.imageIndex !== null &&
-            section.imageIndex !== undefined &&
-            newDescriptionSectionImages[section.imageIndex]
-              ? newDescriptionSectionImages[section.imageIndex]
-              : cleanString(section.image || ""),
-        })
-      ),
+descriptionSections: descriptionSectionsInput.map(
+  (section) => {
+    const oldSection = (
+      existingProduct?.descriptionSections || []
+    ).find((item) => item.image === section.image);
+
+    let image = cleanString(section.image || "");
+
+    let imagePublicId = oldSection?.imagePublicId || "";
+
+    const imageIndex = Number(section.imageIndex);
+
+    if (
+      section.imageIndex !== null &&
+      section.imageIndex !== undefined &&
+      Number.isInteger(imageIndex) &&
+      uploadedDescriptionImages[imageIndex]
+    ) {
+      const uploaded = uploadedDescriptionImages[imageIndex];
+
+      image = uploaded.url;
+      imagePublicId = uploaded.publicId;
+    }
+
+    return {
+      title: cleanString(section.title),
+      description: cleanString(section.description),
+      image,
+      imagePublicId,
+    };
+  }
+),
 
       variants,
       rating,
@@ -589,25 +678,103 @@ const saveProduct = async (req, res, isUpdate = false) => {
           : defaultValue;
       }
     }
+const collectPublicIds = (item) => {
+  const ids = [];
+
+  if (!item) return ids;
+
+  ids.push(...(item.imagePublicIds || []));
+
+  item.colors?.forEach((color) => {
+    if (color.imagePublicId) {
+      ids.push(color.imagePublicId);
+    }
+  });
+
+  item.variants?.forEach((variant) => {
+    if (variant.color?.imagePublicId) {
+      ids.push(variant.color.imagePublicId);
+    }
+  });
+
+  item.descriptionSections?.forEach((section) => {
+    if (section.imagePublicId) {
+      ids.push(section.imagePublicId);
+    }
+  });
+
+  return [...new Set(ids.filter(Boolean))];
+};
+
+const oldPublicIds = collectPublicIds(existingProduct);
 
     let product;
 
-    if (isUpdate) {
-      existingProduct.set(productData);
-      product = await existingProduct.save();
+if (isUpdate) {
+  existingProduct.set(productData);
+  product = await existingProduct.save();
+} else {
+  product = await Product.create(productData);
+}
+
+// ======================================
+// DELETE OLD CLOUDINARY IMAGES
+// ======================================
+
+let deletedImages = 0;
+let failedDeletes = [];
+
+if (isUpdate && oldPublicIds.length > 0) {
+  const newPublicIds = collectPublicIds(product);
+
+  // Only delete images no longer used by this product
+  const removedPublicIds = oldPublicIds.filter(
+    (publicId) => !newPublicIds.includes(publicId)
+  );
+
+  const deleteResults = await Promise.allSettled(
+    removedPublicIds.map((publicId) =>
+      cloudinary.uploader.destroy(publicId, {
+        resource_type: "image",
+        invalidate: true,
+      })
+    )
+  );
+
+  deleteResults.forEach((result, index) => {
+    if (result.status === "fulfilled") {
+      const status = result.value?.result;
+
+      if (status === "ok" || status === "not found") {
+        deletedImages++;
+      } else {
+        failedDeletes.push(removedPublicIds[index]);
+      }
     } else {
-      product = await Product.create(productData);
+      failedDeletes.push(removedPublicIds[index]);
     }
+  });
+}
 
-    await clearProductCache();
+// ======================================
+// CLEAR CACHE
+// ======================================
 
-    return res.status(isUpdate ? 200 : 201).json({
-      success: true,
-      message: isUpdate
-        ? "Product updated successfully"
-        : "Product added successfully",
-      product,
-    });
+await clearProductCache();
+
+return res.status(isUpdate ? 200 : 201).json({
+  success: true,
+  message: isUpdate
+    ? "Product updated successfully"
+    : "Product added successfully",
+
+  cloudinary: {
+    deletedImages,
+    failedDeletes,
+  },
+
+  product,
+});
   } catch (error) {
     console.error(
       isUpdate ? "UPDATE PRODUCT ERROR:" : "ADD PRODUCT ERROR:",

@@ -10,12 +10,18 @@ const allowedTypes = [
   "image/jpg",
 ];
 
+// ======================================
+// CLOUDINARY STORAGE
+// ======================================
+
 const storage = new CloudinaryStorage({
   cloudinary,
 
   params: async (req, file) => {
     if (!allowedTypes.includes(file.mimetype)) {
-      throw new Error("Only JPG, PNG and WEBP images are allowed.");
+      throw new Error(
+        "Only JPG, PNG and WEBP images are allowed."
+      );
     }
 
     const baseName = file.originalname
@@ -28,36 +34,61 @@ const storage = new CloudinaryStorage({
 
     if (file.fieldname === "colorImages") {
       folder = "apple-gadgets/product-colors";
-    } else if (
+    } 
+    
+    else if (
       file.fieldname === "descriptionSectionImages"
     ) {
       folder = "apple-gadgets/product-descriptions";
     }
 
+    // Unique public ID
+    const publicId = `${baseName}-${Date.now()}-${Math.round(
+      Math.random() * 100000
+    )}`;
+
     return {
       folder,
+
       resource_type: "image",
+
       allowed_formats: ["jpg", "jpeg", "png", "webp"],
-      public_id: `${baseName}-${Date.now()}-${Math.round(
-        Math.random() * 100000
-      )}`,
+
+      public_id: publicId,
+
+      overwrite: false,
     };
   },
 });
+
+// ======================================
+// FILE FILTER
+// ======================================
 
 const fileFilter = (req, file, cb) => {
   if (allowedTypes.includes(file.mimetype)) {
     cb(null, true);
   } else {
-    cb(new Error("Only JPG, PNG and WEBP images are allowed."));
+    cb(
+      new Error(
+        "Only JPG, PNG and WEBP images are allowed."
+      ),
+      false
+    );
   }
 };
 
+// ======================================
+// MULTER CONFIGURATION
+// ======================================
+
 const upload = multer({
   storage,
+
   fileFilter,
+
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    fileSize: 5 * 1024 * 1024, // 5MB
     files: 50,
   },
 });

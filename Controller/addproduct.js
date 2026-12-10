@@ -1508,18 +1508,22 @@ export const getProductById = async (req, res) => {
    11. DELETE PRODUCT
 ===================================================== */
 
+
+
 export const deleteProduct = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!isValidObjectId(id)) {
+    // Validate ID
+    if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({
         success: false,
         message: "Invalid product ID",
       });
     }
 
-    const product = await Product.findByIdAndDelete(id);
+    // Find Product
+    const product = await Product.findById(id);
 
     if (!product) {
       return res.status(404).json({
@@ -1528,22 +1532,82 @@ export const deleteProduct = async (req, res) => {
       });
     }
 
+    // Collect all Cloudinary Public IDs
+    const publicIds = new Set();
+
+    // Main Product Images
+    (product.imagePublicIds || []).forEach((id) => {
+      if (id) publicIds.add(id);
+    });
+
+    // Color Images
+    (product.colors || []).forEach((color) => {
+      if (color.imagePublicId) {
+        publicIds.add(color.imagePublicId);
+      }
+    });
+
+    // Variant Images
+    (product.variants || []).forEach((variant) => {
+      if (variant.color?.imagePublicId) {
+        publicIds.add(variant.color.imagePublicId);
+      }
+    });
+
+    // Description Section Images
+    (product.descriptionSections || []).forEach((section) => {
+      if (section.imagePublicId) {
+        publicIds.add(section.imagePublicId);
+      }
+    });
+
+    // Delete Product from MongoDB
+    await Product.findByIdAndDelete(id);
+
+    // Delete Images from Cloudinary
+    const cloudinaryResults = await Promise.allSettled(
+      [...publicIds].map((publicId) =>
+        cloudinary.uploader.destroy(publicId, {
+          resource_type: "image",
+        })
+      )
+    );
+
+    const failedDeletes = cloudinaryResults.filter(
+      (result) =>
+        result.status === "rejected" ||
+        result.value?.result !== "ok" &&
+        result.value?.result !== "not found"
+    );
+
+    // Clear Cache
     await clearProductCache();
 
     return res.status(200).json({
       success: true,
       message: "Product deleted successfully",
-      data: { id: product._id },
+      cloudinary: {
+        totalImages: publicIds.size,
+        deletedImages: cloudinaryResults.length - failedDeletes.length,
+        failedImages: failedDeletes.length,
+      },
+      data: {
+        id: product._id,
+      },
     });
+
   } catch (error) {
     console.error("DELETE PRODUCT ERROR:", error);
 
     return res.status(500).json({
       success: false,
       message: "Failed to delete product",
+      error: error.message,
     });
   }
 };
+
+
 
 /* =====================================================
    12. CREATE REVIEW

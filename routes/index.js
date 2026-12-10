@@ -45,6 +45,8 @@ import { adminLogin, getAdminProfile, verifyAdminLoginOtp } from "../Controller/
 import { forgotPassword, resetPassword, verifyResetOtp } from "../Controller/Passwordcontroller.js";
 const router = express.Router();
 
+
+
 router.post(
   "/addproduct",
   upload.fields([

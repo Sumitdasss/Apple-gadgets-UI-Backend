@@ -577,7 +577,7 @@ const retainedImages = submittedExistingImages.filter(
 
 const retainedImagePublicIds = retainedImages.map((image) => {
   const index = oldImages.indexOf(image);
-  return oldImagePublicIds[index] || "";
+  return oldImagePublicIds[index] || getPublicIdFromUrl(image);
 });
 
 const images = [

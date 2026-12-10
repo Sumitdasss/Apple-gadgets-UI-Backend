@@ -1,4 +1,3 @@
-
 import mongoose from "mongoose";
 import Product from "../Model/Product.js";
 import Review from "../Model/Review.js";
@@ -122,6 +121,68 @@ const getOldArray = (product, field) => {
   return value.map((item) =>
     item?.toObject ? item.toObject() : item
   );
+};
+
+/* =====================================================
+   CLOUDINARY HELPERS
+===================================================== */
+
+const getPublicIdFromUrl = (url) => {
+  if (!url || !url.includes("res.cloudinary.com")) return "";
+
+  const path = url.split("/upload/")[1]?.split("?")[0];
+  if (!path) return "";
+
+  return decodeURIComponent(
+    path
+      .replace(/^(?:.*?\/)?v\d+\//, "") // remove version
+      .replace(/\.[^/.]+$/, "") // remove extension
+  );
+};
+
+// Saved IDs + IDs read from URLs (for old products without saved IDs)
+const collectPublicIds = (item) => {
+  if (!item) return [];
+
+  const colors = [
+    ...(item.colors || []),
+    ...(item.variants || []).map((variant) => variant.color),
+  ];
+  const withImage = [...colors, ...(item.descriptionSections || [])];
+
+  const ids = [
+    ...(item.imagePublicIds || []),
+    ...(item.images || []).map(getPublicIdFromUrl),
+    ...withImage.map((entry) => entry?.imagePublicId),
+    ...withImage.map((entry) => getPublicIdFromUrl(entry?.image)),
+  ];
+
+  return [...new Set(ids.filter(Boolean))];
+};
+
+const destroyImages = async (publicIds) => {
+  const results = await Promise.allSettled(
+    publicIds.map((publicId) =>
+      cloudinary.uploader.destroy(publicId, {
+        resource_type: "image",
+        invalidate: true,
+      })
+    )
+  );
+
+  const failedDeletes = publicIds.filter((publicId, index) => {
+    const status = results[index].value?.result;
+    return status !== "ok" && status !== "not found";
+  });
+
+  if (failedDeletes.length) {
+    console.error("CLOUDINARY DELETE FAILED:", failedDeletes);
+  }
+
+  return {
+    deletedImages: publicIds.length - failedDeletes.length,
+    failedDeletes,
+  };
 };
 
 /* =====================================================
@@ -296,6 +357,8 @@ const normalizeVariants = (variants) =>
 ===================================================== */
 
 const saveProduct = async (req, res, isUpdate = false) => {
+  let isSaved = false;
+
   try {
     const body = req.body || {};
     let existingProduct = null;
@@ -662,6 +725,7 @@ descriptionSections: descriptionSectionsInput.map(
         getValue("metaDescription")
       ),
       images,
+      imagePublicIds,
     };
 
     const booleanFields = [
@@ -678,34 +742,6 @@ descriptionSections: descriptionSectionsInput.map(
           : defaultValue;
       }
     }
-const collectPublicIds = (item) => {
-  const ids = [];
-
-  if (!item) return ids;
-
-  ids.push(...(item.imagePublicIds || []));
-
-  item.colors?.forEach((color) => {
-    if (color.imagePublicId) {
-      ids.push(color.imagePublicId);
-    }
-  });
-
-  item.variants?.forEach((variant) => {
-    if (variant.color?.imagePublicId) {
-      ids.push(variant.color.imagePublicId);
-    }
-  });
-
-  item.descriptionSections?.forEach((section) => {
-    if (section.imagePublicId) {
-      ids.push(section.imagePublicId);
-    }
-  });
-
-  return [...new Set(ids.filter(Boolean))];
-};
-
 const oldPublicIds = collectPublicIds(existingProduct);
 
     let product;
@@ -717,43 +753,21 @@ if (isUpdate) {
   product = await Product.create(productData);
 }
 
+isSaved = true;
+
 // ======================================
 // DELETE OLD CLOUDINARY IMAGES
 // ======================================
 
-let deletedImages = 0;
-let failedDeletes = [];
+let cloudinaryResult = { deletedImages: 0, failedDeletes: [] };
 
-if (isUpdate && oldPublicIds.length > 0) {
+if (isUpdate) {
   const newPublicIds = collectPublicIds(product);
 
   // Only delete images no longer used by this product
-  const removedPublicIds = oldPublicIds.filter(
-    (publicId) => !newPublicIds.includes(publicId)
+  cloudinaryResult = await destroyImages(
+    oldPublicIds.filter((publicId) => !newPublicIds.includes(publicId))
   );
-
-  const deleteResults = await Promise.allSettled(
-    removedPublicIds.map((publicId) =>
-      cloudinary.uploader.destroy(publicId, {
-        resource_type: "image",
-        invalidate: true,
-      })
-    )
-  );
-
-  deleteResults.forEach((result, index) => {
-    if (result.status === "fulfilled") {
-      const status = result.value?.result;
-
-      if (status === "ok" || status === "not found") {
-        deletedImages++;
-      } else {
-        failedDeletes.push(removedPublicIds[index]);
-      }
-    } else {
-      failedDeletes.push(removedPublicIds[index]);
-    }
-  });
 }
 
 // ======================================
@@ -768,10 +782,7 @@ return res.status(isUpdate ? 200 : 201).json({
     ? "Product updated successfully"
     : "Product added successfully",
 
-  cloudinary: {
-    deletedImages,
-    failedDeletes,
-  },
+  cloudinary: cloudinaryResult,
 
   product,
 });
@@ -780,6 +791,15 @@ return res.status(isUpdate ? 200 : 201).json({
       isUpdate ? "UPDATE PRODUCT ERROR:" : "ADD PRODUCT ERROR:",
       error
     );
+
+    // Product was not saved, so remove the newly uploaded images
+    if (!isSaved) {
+      await destroyImages(
+        Object.values(req.files || {})
+          .flat()
+          .map((file) => file.filename)
+      );
+    }
 
     if (error.code === 11000) {
       const field =
@@ -1533,52 +1553,13 @@ export const deleteProduct = async (req, res) => {
     }
 
     // Collect all Cloudinary Public IDs
-    const publicIds = new Set();
-
-    // Main Product Images
-    (product.imagePublicIds || []).forEach((id) => {
-      if (id) publicIds.add(id);
-    });
-
-    // Color Images
-    (product.colors || []).forEach((color) => {
-      if (color.imagePublicId) {
-        publicIds.add(color.imagePublicId);
-      }
-    });
-
-    // Variant Images
-    (product.variants || []).forEach((variant) => {
-      if (variant.color?.imagePublicId) {
-        publicIds.add(variant.color.imagePublicId);
-      }
-    });
-
-    // Description Section Images
-    (product.descriptionSections || []).forEach((section) => {
-      if (section.imagePublicId) {
-        publicIds.add(section.imagePublicId);
-      }
-    });
+    const publicIds = collectPublicIds(product);
 
     // Delete Product from MongoDB
     await Product.findByIdAndDelete(id);
 
     // Delete Images from Cloudinary
-    const cloudinaryResults = await Promise.allSettled(
-      [...publicIds].map((publicId) =>
-        cloudinary.uploader.destroy(publicId, {
-          resource_type: "image",
-        })
-      )
-    );
-
-    const failedDeletes = cloudinaryResults.filter(
-      (result) =>
-        result.status === "rejected" ||
-        result.value?.result !== "ok" &&
-        result.value?.result !== "not found"
-    );
+    const { deletedImages, failedDeletes } = await destroyImages(publicIds);
 
     // Clear Cache
     await clearProductCache();
@@ -1587,8 +1568,8 @@ export const deleteProduct = async (req, res) => {
       success: true,
       message: "Product deleted successfully",
       cloudinary: {
-        totalImages: publicIds.size,
-        deletedImages: cloudinaryResults.length - failedDeletes.length,
+        totalImages: publicIds.length,
+        deletedImages,
         failedImages: failedDeletes.length,
       },
       data: {
